@@ -27,9 +27,6 @@ train_tac_path = os.path.join(dirname, 'data', "train-tac.bin")
 val_tac_path = os.path.join(dirname, 'data', "val-tac.bin")
 meta_tac_path = os.path.join(dirname, 'data', "meta-tac.pkl")
 
-finetune_sub_path = os.path.join(dirname, 'data', 'finetune-sub.txt')
-finetune_add_path = os.path.join(dirname, 'data', 'finetune-add.txt')
-
 @dataclass
 class TokenizeConfig:
     encoding: str           = 'bpe' # 'bpe' or 'char'
@@ -166,7 +163,7 @@ class FineTuneConfig:
 
     """ I/O """
     log_interval: int               = 5
-    save_interval: int              = 25
+    eval_interval: int              = 25
     always_save_checkpoint: bool    = False # if True, always save a checkpoint
     # name of output file that will be put in data/train-ckpt, default based on start time
     out: str                        = f"model-{datetime.datetime.now().strftime('%Y-%m-%d-%H:%M:%S')}.pt" 
@@ -200,7 +197,7 @@ class FineTuneConfig:
 ft_configs = {
     'CPU': dict(
         log_interval=1,
-        save_interval=5,
+        eval_interval=5,
         always_save_checkpoint=True,
 
         gradient_acc_steps=1,
@@ -212,7 +209,7 @@ ft_configs = {
         n_embd=128,
         dropout=0.0,
 
-        learning_rate=1e-4,
+        learning_rate=4e-5,
         max_iters=2100,
         beta2=0.99,
 
@@ -221,7 +218,7 @@ ft_configs = {
     ),
     'CUDA-1': dict(
         log_interval=5,
-        save_interval=25,
+        eval_interval=25,
 
         gradient_acc_steps=1,
         batch_size=64,
@@ -232,7 +229,7 @@ ft_configs = {
         n_embd=384,
         dropout=0.2,
 
-        learning_rate=1e-4,
+        learning_rate=4e-5,
         max_iters=5500,
 
         beta2=0.99, # make a bit bigger because number of tokens per iter is small

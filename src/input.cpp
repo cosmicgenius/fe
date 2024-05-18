@@ -277,6 +277,7 @@ void Input::InputHandler<R>::take_input(int id) {
 template<class R>
 void Input::InputHandler<R>::echo_hypotheses(int id) {
     if (config_.pretty) out_buffers_[id] << "Hypotheses:" << std::endl;
+    else out_buffers_[id] << std::endl;
     int idx = 1;
     for (const algebra::Polynode<R>* const h : hypotheses_[id]) {
         if(config_.pretty) out_buffers_[id] << "h" << idx++ << ": ";

@@ -67,7 +67,7 @@ def ftune(config: FineTuneConfig, data_path, build_path, meta_path, models_path)
         def encode(s):
             return [stoi[c] for c in s]
         def decode(l):
-            return ''.join(itos[i] for i in l)
+            return ''.join(itos[int(i)] for i in l)
 
     else: 
         raise ValueError(f"Unknown encoding {meta['args']['encoding']!r}")
@@ -112,6 +112,9 @@ def ftune(config: FineTuneConfig, data_path, build_path, meta_path, models_path)
 
         model.load_state_dict(state_dict)
         iter_num = checkpoint['iter_num']
+        best_loss = 1e6
+        if 'best_loss' in checkpoint:
+            best_loss = checkpoint['best_loss']
 
         model.to(config.device)
 
@@ -156,22 +159,30 @@ def ftune(config: FineTuneConfig, data_path, build_path, meta_path, models_path)
                      encoding="utf-8", stdin=PIPE, stdout=PIPE, stderr=DEVNULL)
 
         try:
+            n = config.batch_size + 1
             stdout, _ = proc.communicate(''.join([base_prob] + tacs), timeout=30)
 
-            blocks = blank_line_regex.split(stdout)[2::2] # first block is echoed hypotheses, odd blocks are simplification echoes
+            blocks = blank_line_regex.split(stdout)[1:-1] # first empty, then there are n hypotheses blocks, 
+                                                          # then n groups of echoed simps and bases, last empty
 
-            base_reward = total_neg_reward(blocks[0], base_prob) # calculate the reward for doing nothing, then subtract this
-                                                                 # from the other rewards to calculate the "difference"
+            if len(blocks) != 3 * n:
+                raise ValueError(f"bad number of blocks: {len(blocks)} != 3 * {n}")
 
-            return [total_neg_reward(b, t) - base_reward for b, t in zip(blocks[1:], tacs)]
+            hyp_blocks = blocks[:n]
+            bas_blocks = blocks[n+1::2]
+
+            base_reward = total_neg_reward(bas_blocks[0], base_prob) # calculate the reward for doing nothing, then subtract this
+                                                                     # from the other rewards to calculate the "difference"
+
+            return [total_neg_reward(b, t) - base_reward + 
+                    (100 if h == hyp_blocks[0] else 0) # penality of 100 for failed tactic
+                    for h, b, t in zip(hyp_blocks[1:], bas_blocks[1:], tacs)]
 
         except TimeoutExpired:
             # Really shouldn't happen, 30s is a lot of time
-            print(f"Batch taking too long; killed after 30s")
             proc.kill()
             stdout, _ = proc.communicate()
-
-        return torch.full((len(tacs),), torch.inf)
+            raise ValueError(f"Batch taking too long; killed after 30s")
 
     # compile the model
     if config.compile:
@@ -186,6 +197,7 @@ def ftune(config: FineTuneConfig, data_path, build_path, meta_path, models_path)
     local_iter_num = 0 # number of iterations in the lifetime of this process
     raw_model = model
     running_mfu = -1.0
+    running_loss = 0
     eps = 1e-6
 
     while True:
@@ -195,53 +207,57 @@ def ftune(config: FineTuneConfig, data_path, build_path, meta_path, models_path)
             param_group['lr'] = lr
 
         # evaluate the loss on train/val sets and write checkpoints
-        """
         if iter_num % config.eval_interval == 0:
-            losses = estimate_loss()
-            print(f"step {iter_num}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
-            if losses['val'] < best_val_loss or config.always_save_checkpoint:
-                best_val_loss = losses['val']
-                if iter_num > 0:
-                    out_path = os.path.join(models_path, config.out)
-                    checkpoint = {
-                        'model': raw_model.state_dict(),
-                        'model_args': model_args,
-                        'optimizer': optimizer.state_dict(),
-                        'iter_num': iter_num,
-                        'best_val_loss': best_val_loss,
-                        'config': config.__dict__,
-                    }
-                    print(f"saving checkpoint to {out_path}")
-                    torch.save(checkpoint, out_path)
-        """
+            cur_loss = running_loss / config.eval_interval
+            running_loss = 0.0
+            print(f"step {iter_num}: loss in last interval={cur_loss:.4f}")
+            if cur_loss < best_loss or config.always_save_checkpoint:
+                best_loss = cur_loss
+
+                out_path = os.path.join(models_path, config.out)
+                checkpoint = {
+                    'model': raw_model.state_dict(),
+                    'model_args': model_args,
+                    'optimizer': optimizer.state_dict(),
+                    'iter_num': iter_num,
+                    'best_loss': best_loss,
+                    'config': config.__dict__,
+                }
+                print(f"saving checkpoint to {out_path}")
+                torch.save(checkpoint, out_path)
 
         # forward backward update, with optional gradient accumulation to simulate larger batch size
         # and using the GradScaler if data type is float16
         loss = None
-        for _ in range(config.gradient_acc_steps):
+        for mini_batch in range(config.gradient_acc_steps):
             with ctx:
                 idx = torch.clone(x)
                 idx, last_logits = model.forward_until_tok(idx, nl_tok)
-
+                
                 base_prob = '\n'.join(decode(x[0]).split('\n')) + '\ne\n' # remove last 
                 tacs = [
                     decode(t[:x.shape[1]])
                     + decode(itertools.takewhile(lambda tok: tok != nl_tok, t[x.shape[1]:]))
                     + '\ne\n' for t in idx
                 ]
-
-                print("generated")
+                #for t in tacs:
+                #    print(f'{t!r}')
 
                 rewards = torch.tensor(get_rewards(base_prob, tacs)).to(device=config.device)
+                #print(rewards)
                 results = (rewards - rewards.mean()) / (rewards.std() + eps)
 
-                ex = int(torch.argmin(rewards).item())
-                print(f"Ex:\n{tacs[ex]}")
-                print(f"R={rewards[ex].item()}")
-                print(f"z={results[ex].item()}")
+                # give an example
+                if mini_batch == 0 and iter_num % config.eval_interval == 0:
+                    ex = int(torch.argmin(rewards).item())
+                    print(f"Ex:\n{tacs[ex]}", end='')
+                    print(f"reward {rewards[ex].item():.2f}")
+                    print(f"result {results[ex].item():.2f}")
                                        
                 loss = (results * last_logits).sum()
                 loss = loss / config.gradient_acc_steps # scale the loss to account for gradient accumulation
+
+            running_loss += loss.item()
 
             x = get_batch(config.tactic)
 
