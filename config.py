@@ -159,7 +159,10 @@ class GenConfig:
 @dataclass
 class FineTuneConfig:
     source: str # filename ending in '.pt' that will be sourced from models/
-    tactic: str # 's' or 'a'
+
+    """ Tactics """
+    tactic: str             # 's' or 'a'
+    max_tokens: int = 100   # max tokens per tactic
 
     """ I/O """
     log_interval: int               = 5
@@ -196,6 +199,7 @@ class FineTuneConfig:
 
 ft_configs = {
     'CPU': dict(
+        max_tokens = 36,
         log_interval=1,
         eval_interval=5,
         always_save_checkpoint=True,
@@ -217,6 +221,7 @@ ft_configs = {
         compile=False
     ),
     'CUDA-1': dict(
+        max_tokens = 36,
         log_interval=5,
         eval_interval=25,
 

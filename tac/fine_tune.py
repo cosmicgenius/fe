@@ -86,7 +86,7 @@ def ftune(config: FineTuneConfig, data_path, build_path, meta_path, models_path)
         if config.override: config.out = source_path
 
         if not os.path.exists(source_path) or not os.path.isfile(source_path):
-            raise ValueError(f"File {source_path:!s} not found")
+            raise ValueError(f"File {source_path:!r} not found")
 
         print(f"Fine-tuning the model at {source_path}")
         checkpoint = torch.load(source_path, map_location=config.device)
@@ -123,7 +123,7 @@ def ftune(config: FineTuneConfig, data_path, build_path, meta_path, models_path)
 
         checkpoint = None # free up memory ??
     else:
-        raise ValueError(f"Unknown source value {config.source:!s}")
+        raise ValueError(f"Unknown source value {config.source:!r}")
 
     # initialize a GradScaler. If enabled=False scaler is a no-op
     scaler = torch.cuda.amp.GradScaler(enabled=(device_type == "cuda" and config.dtype == 'float16'))
@@ -232,19 +232,20 @@ def ftune(config: FineTuneConfig, data_path, build_path, meta_path, models_path)
         for mini_batch in range(config.gradient_acc_steps):
             with ctx:
                 idx = torch.clone(x)
-                idx, last_logits = model.forward_until_tok(idx, nl_tok)
+                idx, last_logits = model.forward_until_tok(idx, nl_tok, max_tokens=config.max_tokens)
                 
-                base_prob = '\n'.join(decode(x[0]).split('\n')) + '\ne\n' # remove last 
-                tacs = [
-                    decode(t[:x.shape[1]])
-                    + decode(itertools.takewhile(lambda tok: tok != nl_tok, t[x.shape[1]:]))
-                    + '\ne\n' for t in idx
-                ]
-                #for t in tacs:
-                #    print(f'{t!r}')
+                with torch.no_grad():
+                    base_prob = '\n'.join(decode(x[0]).split('\n')) + '\ne\n' # remove last 
+                    tacs = [
+                        decode(t[:x.shape[1]])
+                        + decode(itertools.takewhile(lambda tok: tok != nl_tok, t[x.shape[1]:]))
+                        + '\ne\n' for t in idx
+                    ]
+                    rewards = get_rewards(base_prob, tacs)
+                    #for t in tacs:
+                    #    print(f'{t!r}')
 
-                rewards = torch.tensor(get_rewards(base_prob, tacs)).to(device=config.device)
-                #print(rewards)
+                rewards = torch.tensor(rewards).to(device=config.device)
                 results = (rewards - rewards.mean()) / (rewards.std() + eps)
 
                 # give an example

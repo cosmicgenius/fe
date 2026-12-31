@@ -9,6 +9,7 @@ import torch.nn as nn
 from torch.nn import functional as F
 import math
 import inspect
+import itertools
 
 class LayerNorm(nn.Module):
     """ LayerNorm but with an optional bias. PyTorch doesn't support simply bias=False """
@@ -203,14 +204,15 @@ class GPT(nn.Module):
 
         return logits, loss
 
-    def forward_until_tok(self, idx, tok):
+    def forward_until_tok(self, idx, tok, max_tokens=None):
         """
         Take a conditioning sequence of indices idx (LongTensor of shape (B, T)) and repeatedly
         complete until every sequence has a particular token
         """
-        done = [False] * idx.size(0)
+        done = torch.zeros((idx.size(0)), dtype=torch.bool, device=idx.device)
         last_logits = torch.empty((idx.size(0)), device=idx.device)
-        while not all(done):
+
+        for _ in itertools.count(0) if max_tokens is None else range(max_tokens):
             # if the sequence context is growing too long we must crop it at block_size
             idx_cond = idx if idx.size(1) <= self.config.block_size else idx[:, -self.config.block_size:]
             # forward the model to get the logits for the index in the sequence
@@ -227,6 +229,8 @@ class GPT(nn.Module):
             
             # append sampled index to the running sequence and continue
             idx = torch.cat((idx, idx_next), dim=1)
+
+            if all(done): break
 
         return idx, last_logits
 
